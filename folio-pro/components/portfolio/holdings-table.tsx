@@ -13,10 +13,9 @@ import {
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, ArrowUpDown, BriefcaseBusiness } from "lucide-react";
 import { AssetType, Holding, OptionType } from "@/types/portfolio";
-import { holdingMetrics } from "@/lib/calculations/portfolio";
+import { holdingMetrics, holdingDayReturn, holdingsSubtotal, type HoldingDayReturnBasis } from "@/lib/calculations/portfolio";
 import { cn, money } from "@/lib/utils";
 import { EditHoldingDialog } from "@/components/portfolio/edit-holding-dialog";
-import { DCA_UPDATED_EVENT, loadDcaPositions } from "@/lib/dca-storage";
 import { usePortfolioStore } from "@/store/portfolio-store";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
@@ -54,12 +53,14 @@ export function HoldingsTable({
   assetType = "stock",
   portfolioValue,
   portfolioId,
+  dayReturnBasis,
 }: {
   data: Holding[];
   title?: string;
   assetType?: AssetType;
   portfolioValue?: number;
   portfolioId?: string;
+  dayReturnBasis: HoldingDayReturnBasis;
 }) {
   const removeHolding = usePortfolioStore((state) => state.removeHolding);
   const allocationBase = portfolioValue ?? data.reduce((sum, holding) => sum + holdingMetrics(holding).marketValue, 0);
@@ -68,47 +69,8 @@ export function HoldingsTable({
   const [pendingDelete, setPendingDelete] = useState<Holding | null>(null);
   const storageKey = `folio-column-widths-${assetType}`;
   const [columnSizing, setColumnSizing] = useState<ColumnSizingState>({});
-  const [todayBuyPriceBySymbol, setTodayBuyPriceBySymbol] = useState<Record<string, number>>({});
-  const [todayOptionSymbols, setTodayOptionSymbols] = useState<Set<string>>(new Set());
-  useEffect(() => {
-    const refreshTodayBuyPrices = () => {
-      const now = new Date();
-      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-      const next: Record<string, number> = {};
-      const nextTodayOptionSymbols = new Set<string>();
-      const positions = loadDcaPositions().filter((position) => (!portfolioId || portfolioId === "all" || position.portfolioId === portfolioId) && !position.id.includes("-option-"));
-      positions.forEach((position) => {
-        const activeLots = position.lots.filter((lot) => lot.date && lot.date !== "Future" && Number(lot.shares) > 0);
-        if (!activeLots.length || !activeLots.every((lot) => lot.date === today)) return;
-        const shares = activeLots.reduce((sum, lot) => sum + Number(lot.shares || 0), 0);
-        const cost = activeLots.reduce((sum, lot) => sum + Number(lot.shares || 0) * Number(lot.price || 0), 0);
-        if (shares > 0 && cost > 0) next[position.symbol.trim().toUpperCase()] = cost / shares;
-      });
-      setTodayBuyPriceBySymbol(next);
-      setTodayOptionSymbols(nextTodayOptionSymbols);
-    };
-    refreshTodayBuyPrices();
-    window.addEventListener(DCA_UPDATED_EVENT, refreshTodayBuyPrices);
-    window.addEventListener("storage", refreshTodayBuyPrices);
-    return () => { window.removeEventListener(DCA_UPDATED_EVENT, refreshTodayBuyPrices); window.removeEventListener("storage", refreshTodayBuyPrices); };
-  }, [portfolioId]);
-
-  const dayMetrics = (holding: Holding) => {
-    const metrics = holdingMetrics(holding);
-    const symbol = holding.symbol.trim().toUpperCase();
-    const isOption = holding.assetType === "option";
-    const todayBuyPrice = isOption && todayOptionSymbols.has(symbol)
-      ? holding.averageCost
-      : todayBuyPriceBySymbol[symbol];
-    if (!todayBuyPrice) return { gain: metrics.todayGain, pct: metrics.todayPct };
-    const multiplier = isOption ? 100 : 1;
-    const shortOption = isOption && (holding.optionType === "sell-call" || holding.optionType === "sell-put");
-    const rawGain = (holding.currentPrice - todayBuyPrice) * holding.shares * multiplier;
-    return {
-      gain: shortOption ? -rawGain : rawGain,
-      pct: ((holding.currentPrice - todayBuyPrice) / todayBuyPrice) * 100,
-    };
-  };
+  const { todayBuyPriceBySymbol, todayOptionSymbols } = dayReturnBasis;
+  const dayMetrics = (holding: Holding) => holdingDayReturn(holding, dayReturnBasis);
   useEffect(() => {
     try { const saved = JSON.parse(window.localStorage.getItem(storageKey) ?? "{}"); setColumnSizing({ ...saved, Symbol: Math.max(Number(saved.Symbol) || 0, 280) }); } catch { setColumnSizing({ Symbol: 300 }); }
     try {
@@ -234,22 +196,7 @@ export function HoldingsTable({
     },
   ], [allocationBase, assetType, todayBuyPriceBySymbol, todayOptionSymbols]);
 
-  const subtotal = useMemo(() => {
-    const totals = data.reduce((acc, holding) => {
-      const metrics = holdingMetrics(holding);
-      acc.marketValue += metrics.marketValue;
-      acc.costBasis += metrics.costBasis;
-      acc.todayGain += dayMetrics(holding).gain;
-      return acc;
-    }, { marketValue: 0, costBasis: 0, todayGain: 0 });
-
-    return {
-      ...totals,
-      todayPct: totals.marketValue - totals.todayGain ? (totals.todayGain / (totals.marketValue - totals.todayGain)) * 100 : 0,
-      totalGain: totals.marketValue - totals.costBasis,
-      totalGainPct: totals.costBasis ? ((totals.marketValue - totals.costBasis) / totals.costBasis) * 100 : 0,
-    };
-  }, [data, todayBuyPriceBySymbol, todayOptionSymbols]);
+  const subtotal = useMemo(() => holdingsSubtotal(data, dayReturnBasis), [data, dayReturnBasis]);
 
   const table = useReactTable({ data, columns, defaultColumn: { size: 160, minSize: 80, maxSize: 600 }, state: { sorting, columnSizing }, onSortingChange: setSorting, onColumnSizingChange: setColumnSizing, columnResizeMode: "onChange", getCoreRowModel: getCoreRowModel(), getSortedRowModel: getSortedRowModel() });
 

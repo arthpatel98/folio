@@ -20,6 +20,45 @@ export function holdingMetrics(h: Holding) {
 }
 
 
+export interface HoldingDayReturnBasis {
+  todayBuyPriceBySymbol: Record<string, number>;
+  todayOptionSymbols: Set<string>;
+}
+
+export function holdingDayReturn(holding: Holding, { todayBuyPriceBySymbol, todayOptionSymbols }: HoldingDayReturnBasis) {
+  const metrics = holdingMetrics(holding);
+  const symbol = holding.symbol.trim().toUpperCase();
+  const isOption = holding.assetType === "option";
+  const todayBuyPrice = isOption && todayOptionSymbols.has(symbol)
+    ? holding.averageCost
+    : todayBuyPriceBySymbol[symbol];
+  if (!todayBuyPrice) return { gain: metrics.todayGain, pct: metrics.todayPct };
+  const multiplier = isOption ? 100 : 1;
+  const shortOption = isOption && (holding.optionType === "sell-call" || holding.optionType === "sell-put");
+  const rawGain = (holding.currentPrice - todayBuyPrice) * holding.shares * multiplier;
+  return {
+    gain: shortOption ? -rawGain : rawGain,
+    pct: ((holding.currentPrice - todayBuyPrice) / todayBuyPrice) * 100,
+  };
+}
+
+export function holdingsSubtotal(data: Holding[], basis: HoldingDayReturnBasis) {
+  const totals = data.reduce((acc, holding) => {
+    const metrics = holdingMetrics(holding);
+    acc.marketValue += metrics.marketValue;
+    acc.costBasis += metrics.costBasis;
+    acc.todayGain += holdingDayReturn(holding, basis).gain;
+    return acc;
+  }, { marketValue: 0, costBasis: 0, todayGain: 0 });
+  return {
+    ...totals,
+    todayPct: totals.marketValue - totals.todayGain ? (totals.todayGain / (totals.marketValue - totals.todayGain)) * 100 : 0,
+    totalGain: totals.marketValue - totals.costBasis,
+    totalGainPct: totals.costBasis ? ((totals.marketValue - totals.costBasis) / totals.costBasis) * 100 : 0,
+  };
+}
+
+
 export function optionCollateral(holdings: Holding[], asOf = new Date()) {
   const localToday = new Date(asOf.getTime() - asOf.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 

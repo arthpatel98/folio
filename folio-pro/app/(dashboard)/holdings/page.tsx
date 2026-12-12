@@ -6,7 +6,8 @@ import { HoldingsTable } from "@/components/portfolio/holdings-table";
 import { AddHoldingDialog } from "@/components/portfolio/add-holding-dialog";
 import { EditCashDialog } from "@/components/portfolio/edit-cash-dialog";
 import { Input } from "@/components/ui/input";
-import { holdingMetrics, optionCollateral, portfolioSummary } from "@/lib/calculations/portfolio";
+import { holdingMetrics, holdingsSubtotal, optionCollateral, portfolioSummary } from "@/lib/calculations/portfolio";
+import { useHoldingDayReturnBasis } from "@/lib/use-holding-day-return-basis";
 import { cn, money } from "@/lib/utils";
 import { buildOptionSymbol } from "@/lib/options";
 import { isUsMarketDay, isUsMarketOpen } from "@/lib/market-hours";
@@ -119,6 +120,7 @@ export default function Page() {
 
   const stocks = filtered.filter((holding) => (holding.assetType ?? "stock") === "stock");
   const isFidelity401k = activePortfolioId === "fidelity-401k";
+  const dayReturnBasis = useHoldingDayReturnBasis(activePortfolioId);
   const options = isFidelity401k ? [] : filtered.filter((holding) => holding.assetType === "option");
   const displayedCash = isFidelity401k ? 0 : cash;
   const collateral = useMemo(() => isFidelity401k ? 0 : optionCollateral(holdings), [holdings, isFidelity401k]);
@@ -162,13 +164,19 @@ export default function Page() {
     return candidates.length ? Number(candidates[0][1]) : null;
   }, [activePortfolioId, closeSnapshots]);
 
-  const portfolioDayReturn = priorCloseValue !== null ? summary.value - priorCloseValue : summary.today;
+  // Fidelity 401(k) uses the same position-level day-return calculation as
+  // the Mutual/Index Funds subtotal, not an account-close snapshot. Keep the
+  // top card account-wide even when the holdings search filters the table.
+  const fundDayReturn = isFidelity401k
+    ? holdingsSubtotal(holdings.filter((holding) => (holding.assetType ?? "stock") === "stock"), dayReturnBasis)
+    : null;
+  const portfolioDayReturn = fundDayReturn?.todayGain ?? (priorCloseValue !== null ? summary.value - priorCloseValue : summary.today);
   const impliedStartOfDayValue = summary.value - portfolioDayReturn;
-  const portfolioDayReturnPct = priorCloseValue
+  const portfolioDayReturnPct = fundDayReturn?.todayPct ?? (priorCloseValue
     ? (portfolioDayReturn / priorCloseValue) * 100
     : impliedStartOfDayValue
       ? (portfolioDayReturn / impliedStartOfDayValue) * 100
-      : 0;
+      : 0);
 
   const performanceAccount = useMemo(()=>{
     const name=HOLDINGS_ACCOUNT_NAMES[activePortfolioId]??"Robinhood";
@@ -455,8 +463,8 @@ export default function Page() {
         </div>
       </div>
 
-      {(!normalizedQuery || stocks.length > 0) && <HoldingsTable data={stocks} title={isFidelity401k ? "Mutual/ Index Funds" : "Stocks"} assetType="stock" portfolioValue={summary.value} portfolioId={activePortfolioId} />}
-      {!isFidelity401k && (!normalizedQuery || options.length > 0) && <HoldingsTable data={options} title="Options" assetType="option" portfolioValue={summary.value} portfolioId={activePortfolioId} />}
+      {(!normalizedQuery || stocks.length > 0) && <HoldingsTable data={stocks} title={isFidelity401k ? "Mutual/ Index Funds" : "Stocks"} assetType="stock" portfolioValue={summary.value} portfolioId={activePortfolioId} dayReturnBasis={dayReturnBasis} />}
+      {!isFidelity401k && (!normalizedQuery || options.length > 0) && <HoldingsTable data={options} title="Options" assetType="option" portfolioValue={summary.value} portfolioId={activePortfolioId} dayReturnBasis={dayReturnBasis} />}
       {normalizedQuery && stocks.length === 0 && (isFidelity401k || options.length === 0) && <div className="rounded-2xl border border-zinc-200 bg-white px-6 py-14 text-center text-sm text-zinc-500 shadow-sm dark:border-white/10 dark:bg-zinc-950/30">No holdings match your search.</div>}
 
       <section className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-white/10 dark:bg-zinc-950/30">
