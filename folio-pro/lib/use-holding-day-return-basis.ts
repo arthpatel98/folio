@@ -4,10 +4,11 @@ import { useEffect, useState } from "react";
 import { DCA_UPDATED_EVENT, loadDcaPositions } from "@/lib/dca-storage";
 import type { HoldingDayReturnBasis } from "@/lib/calculations/portfolio";
 
-export function useHoldingDayReturnBasis(portfolioId?: string): HoldingDayReturnBasis {
+export function useHoldingDayReturnBasis(portfolioId?: string, enabled = true): HoldingDayReturnBasis {
   const [todayBuyPriceBySymbol, setTodayBuyPriceBySymbol] = useState<Record<string, number>>({});
   const [todayOptionSymbols, setTodayOptionSymbols] = useState<Set<string>>(new Set());
   useEffect(() => {
+    if (!enabled) return;
     const refreshTodayBuyPrices = () => {
       const now = new Date();
       const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
@@ -28,7 +29,7 @@ export function useHoldingDayReturnBasis(portfolioId?: string): HoldingDayReturn
     window.addEventListener(DCA_UPDATED_EVENT, refreshTodayBuyPrices);
     window.addEventListener("storage", refreshTodayBuyPrices);
     return () => { window.removeEventListener(DCA_UPDATED_EVENT, refreshTodayBuyPrices); window.removeEventListener("storage", refreshTodayBuyPrices); };
-  }, [portfolioId]);
+  }, [portfolioId, enabled]);
 
   return { todayBuyPriceBySymbol, todayOptionSymbols };
 }

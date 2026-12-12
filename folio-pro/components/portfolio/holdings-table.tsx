@@ -15,6 +15,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, BriefcaseBusiness } from "lucide-react
 import { AssetType, Holding, OptionType } from "@/types/portfolio";
 import { holdingMetrics, holdingDayReturn, holdingsSubtotal, type HoldingDayReturnBasis } from "@/lib/calculations/portfolio";
 import { cn, money } from "@/lib/utils";
+import { useHoldingDayReturnBasis } from "@/lib/use-holding-day-return-basis";
 import { EditHoldingDialog } from "@/components/portfolio/edit-holding-dialog";
 import { usePortfolioStore } from "@/store/portfolio-store";
 import { Button } from "@/components/ui/button";
@@ -53,15 +54,18 @@ export function HoldingsTable({
   assetType = "stock",
   portfolioValue,
   portfolioId,
-  dayReturnBasis,
+  dayReturnBasis: suppliedDayReturnBasis,
 }: {
   data: Holding[];
   title?: string;
   assetType?: AssetType;
   portfolioValue?: number;
   portfolioId?: string;
-  dayReturnBasis: HoldingDayReturnBasis;
+  dayReturnBasis?: HoldingDayReturnBasis;
 }) {
+  // Older callers may omit the basis; use the same live calculation as the page.
+  const fallbackDayReturnBasis = useHoldingDayReturnBasis(portfolioId, suppliedDayReturnBasis === undefined);
+  const dayReturnBasis = suppliedDayReturnBasis ?? fallbackDayReturnBasis;
   const removeHolding = usePortfolioStore((state) => state.removeHolding);
   const allocationBase = portfolioValue ?? data.reduce((sum, holding) => sum + holdingMetrics(holding).marketValue, 0);
   const sortStorageKey = `folio-holdings-sort-${assetType}`;
