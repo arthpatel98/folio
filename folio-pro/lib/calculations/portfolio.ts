@@ -29,8 +29,9 @@ export function holdingDayReturn(holding: Holding, { todayBuyPriceBySymbol, toda
   const metrics = holdingMetrics(holding);
   const symbol = holding.symbol.trim().toUpperCase();
   const isOption = holding.assetType === "option";
-  const todayBuyPrice = isOption && todayOptionSymbols.has(symbol)
-    ? holding.averageCost
+  // A same-day stock purchase must never become the basis for an option premium.
+  const todayBuyPrice = isOption
+    ? (todayOptionSymbols.has(symbol) ? holding.averageCost : undefined)
     : todayBuyPriceBySymbol[symbol];
   if (!todayBuyPrice) return { gain: metrics.todayGain, pct: metrics.todayPct };
   const multiplier = isOption ? 100 : 1;

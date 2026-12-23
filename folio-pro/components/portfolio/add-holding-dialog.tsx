@@ -9,6 +9,7 @@ import { usePortfolioStore, type DataPortfolioId } from "@/store/portfolio-store
 import { toast } from "sonner";
 import { AssetType, Holding, OptionType, Sector } from "@/types/portfolio";
 import { getStockTaxLots, type StockTaxLot, type TaxLotMethod } from "@/lib/dca-storage";
+import { prorateFeeCents, rothStockSale } from "@/lib/calculations/trade-fees";
 import { cn, money } from "@/lib/utils";
 import { getBundledHistoricalCompanyNames } from "@/lib/historical-company-names";
 import { optionContractDetails } from "@/lib/option-contract-details";
@@ -144,7 +145,17 @@ export function AddHoldingDialog() {
   const selectedTaxLotShares=Object.values(autoLotAllocation).reduce((sum,value)=>sum+value,0);
   const selectedTaxLotCost=stockTaxLots.reduce((sum,lot)=>sum+(autoLotAllocation[lot.id]||0)*lot.price,0);
   const selectedTaxLotProceeds=selectedTaxLotShares*salePrice;
-  const selectedTaxLotGain=selectedTaxLotProceeds-selectedTaxLotCost;
+  const rothSale = activePortfolioId === "fidelity-roth" && selectedTaxLotShares > 0
+    ? rothStockSale(stockTaxLots.flatMap(lot => {
+        const quantity = autoLotAllocation[lot.id] || 0;
+        return quantity > 0 ? [{
+          lotId: lot.id, quantity, costBasis: quantity * lot.price,
+          purchaseFeeCents: prorateFeeCents(lot.remainingPurchaseFeeCents ?? 0, quantity, lot.shares),
+        }] : [];
+      }), salePrice, Math.max(0, Number(form.platformFees) || 0))
+    : null;
+  const rothGains = new Map(rothSale?.lots.map(lot => [lot.lotId, lot.realizedGain]));
+  const selectedTaxLotGain = rothSale?.realizedGain ?? selectedTaxLotProceeds - selectedTaxLotCost;
 
   const resetForSelection = (field: "action" | "assetType", value: string) => {
     setError("");
@@ -318,7 +329,7 @@ export function AddHoldingDialog() {
                       <thead className="bg-zinc-50 text-zinc-500 dark:bg-white/[.035]"><tr><th className="px-3 py-2 text-left">Buy Date</th><th className="px-3 py-2 text-right">Available</th><th className="px-3 py-2 text-right">Cost</th><th className="px-3 py-2 text-right">Gain / Loss</th><th className="px-3 py-2 text-right">Term</th><th className="px-3 py-2 text-right">Sell Shares</th></tr></thead>
                       <tbody>{stockTaxLots.slice().sort((a,b)=>Date.parse(a.date)-Date.parse(b.date)).map(lot=>{
                         const selected=autoLotAllocation[lot.id]||0;
-                        const gain=(salePrice-lot.price)*selected;
+                        const gain=rothGains.get(lot.id) ?? (salePrice-lot.price)*selected;
                         const buy=new Date(`${lot.date}T12:00:00`);
                         const sell=new Date(`${form.tradeDate}T12:00:00`);
                         const oneYearLater=new Date(buy);oneYearLater.setFullYear(oneYearLater.getFullYear()+1);
@@ -333,6 +344,7 @@ export function AddHoldingDialog() {
                     <TaxLotMetric label="Sale Proceeds" value={money(selectedTaxLotProceeds)} />
                     <TaxLotMetric label="Est. Realized P/L" value={`${selectedTaxLotGain>=0?"+":""}${money(selectedTaxLotGain)}`} tone={selectedTaxLotGain>=0?"good":"bad"} />
                   </div>
+                  {rothSale && rothSale.totalFeeCents > 0 && <p className="mt-2 text-xs text-zinc-500">Estimated P/L includes {money(rothSale.totalFeeCents / 100)} in purchase and sale fees.</p>}
                   {taxLotMethod==="custom"&&Math.abs(selectedTaxLotShares-saleQuantity)>1e-6&&<p className="mt-3 text-xs font-medium text-amber-500">Select exactly {saleQuantity.toLocaleString(undefined,{maximumFractionDigits:6})} shares across the lots above. Currently selected: {selectedTaxLotShares.toLocaleString(undefined,{maximumFractionDigits:6})}.</p>}
                 </div>:form.symbol&&<div className="rounded-xl border border-amber-500/20 bg-amber-500/[.05] p-3 text-xs font-normal text-amber-600 dark:text-amber-300">No Return Simulator tax lots were found for {form.symbol}. This sale will use the position average cost for realized P/L.</div>}
               </div>

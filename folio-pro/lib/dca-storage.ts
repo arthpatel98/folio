@@ -4,6 +4,7 @@ import { builtInDcaPositions, DcaPosition } from "@/lib/dca-data";
 import type { DataPortfolioId } from "@/store/portfolio-store";
 import type { AssetType } from "@/types/portfolio";
 import { PORTFOLIO_ID_SCHEMA_VERSION, swapLegacyFidelityId } from "@/lib/portfolio-id-migration";
+import { prorateFeeCents } from "@/lib/calculations/trade-fees";
 
 export const DCA_STORAGE_KEY = "folio-dca-positions-v3";
 export const DCA_UPDATED_EVENT = "folio-dca-updated";
@@ -93,6 +94,7 @@ export type TaxLotMethod = "fifo" | "lifo" | "highest-cost" | "custom";
 
 export type StockTaxLot = {
   id: string;
+  remainingPurchaseFeeCents?: number;
   positionId: string;
   positionLabel?: string;
   date: string;
@@ -108,6 +110,7 @@ export type StockLotSale = {
   remainingAverageCost: number;
   selectedLots: Array<{
     lotId: string;
+    purchaseFeeCents?: number;
     positionId: string;
     date: string;
     quantity: number;
@@ -139,6 +142,7 @@ export function getStockTaxLots(portfolioId: DataPortfolioId, symbolInput: strin
       const price = Number(lot.price) || (shares > 0 ? Number(lot.amount) / shares : 0);
       return {
         id: lotIdFor(position.id, lot, lotIndex),
+        remainingPurchaseFeeCents: lot.remainingPurchaseFeeCents,
         positionId: position.id,
         positionLabel: position.label,
         date: lot.date,
@@ -213,10 +217,13 @@ export function consumeStockLots(
     if (requested <= 1e-9) continue;
     const removed = Math.min(requested, remainingToSell);
     const lotCost = removed * item.price;
+    const feeBalance = portfolioId === "fidelity-roth" ? item.lot.remainingPurchaseFeeCents ?? 0 : 0;
+    const purchaseFeeCents = prorateFeeCents(feeBalance, removed, item.shares);
     costBasis += lotCost;
     remainingToSell -= removed;
     selectedLots.push({
       lotId: item.id,
+      ...(purchaseFeeCents ? { purchaseFeeCents } : {}),
       positionId: item.position.id,
       date: item.lot.date,
       quantity: removed,
@@ -227,6 +234,7 @@ export function consumeStockLots(
     const nextShares = item.shares - removed;
     positions[item.positionIndex].lots[item.lotIndex] = {
       ...item.lot,
+      ...(feeBalance ? { remainingPurchaseFeeCents: feeBalance - purchaseFeeCents } : {}),
       id: item.id,
       shares: nextShares,
       amount: nextShares * item.price,
@@ -250,35 +258,29 @@ export function consumeStockLots(
   };
 }
 
-export function recordStockTrade(portfolioId: DataPortfolioId, symbolInput: string, action: "buy" | "sell", quantity: number, price: number, date: string) {
+export function recordStockTrade(portfolioId: DataPortfolioId, symbolInput: string, action: "buy" | "sell", quantity: number, price: number, date: string, fees = 0) {
   if (typeof window === "undefined" || quantity <= 0 || price <= 0) return;
   const symbol = symbolInput.trim().toUpperCase();
+  if (action === "sell") {
+    consumeStockLots(portfolioId, symbol, quantity, { saleDate: date });
+    return;
+  }
   const positions = loadDcaPositions();
-  let index = positions.findIndex((position) => position.portfolioId === portfolioId && position.symbol.trim().toUpperCase() === symbol);
+  let index = positions.findIndex((position) =>
+    position.portfolioId === portfolioId && position.symbol.trim().toUpperCase() === symbol &&
+    !position.id.includes("-option-") && !/\b(?:call|put)\b/i.test(position.label ?? ""));
 
-  if (index < 0 && action === "buy") {
+  if (index < 0) {
     positions.push({ id: `PORTFOLIO-${portfolioId}-${symbol}`, symbol, label: symbol, sellPrice: "", custom: true, portfolioId, lots: [] });
     index = positions.length - 1;
   }
-  if (index < 0) return;
-
   const position = clone(positions[index]);
-  if (action === "buy") {
-    position.lots.push({ id: `lot-${position.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, amount: quantity * price, shares: quantity, price, date: normalizeDate(date), future: false, note: "Added From Holdings Purchase" });
-  } else {
-    let remaining = quantity;
-    const ordered = position.lots.map((lot, lotIndex) => ({ lot, lotIndex })).filter(({ lot }) => !lot.future && Number(lot.shares) > 0).sort((a, b) => dateValue(a.lot.date) - dateValue(b.lot.date));
-    for (const { lotIndex } of ordered) {
-      if (remaining <= 0) break;
-      const lot = position.lots[lotIndex];
-      const shares = Number(lot.shares) || 0;
-      const removed = Math.min(shares, remaining);
-      const nextShares = shares - removed;
-      remaining -= removed;
-      position.lots[lotIndex] = { ...lot, shares: nextShares, amount: nextShares * (Number(lot.price) || 0) };
-    }
-    position.lots = position.lots.filter((lot) => lot.future || Number(lot.shares) > 0);
-  }
+  position.lots.push({
+    id: `lot-${position.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    amount: quantity * price, shares: quantity, price, date: normalizeDate(date),
+    future: false, note: "Added From Holdings Purchase",
+    ...(portfolioId === "fidelity-roth" && fees > 0 ? { remainingPurchaseFeeCents: Math.round(fees * 100) } : {}),
+  });
   positions[index] = position;
   saveDcaPositions(positions);
 }

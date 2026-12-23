@@ -5,6 +5,7 @@ import { persist } from "zustand/middleware";
 import { AssetType, Holding, Transaction } from "@/types/portfolio";
 import { holdings as robinhoodHoldings } from "@/lib/data/mock";
 import { buildOptionSymbol } from "@/lib/options";
+import { prorateFeeCents, rothStockSale } from "@/lib/calculations/trade-fees";
 import { consumeStockLots, recordStockTrade, removeDcaPosition, type TaxLotMethod } from "@/lib/dca-storage";
 import { mergeKnownRothRecovery, mergeKnownRothTransactions, RECOVERY_VERSION, restoreKnownRobinhoodIfEmpty } from "@/lib/recovery-data";
 import { migrateLegacyPortfolioState, PORTFOLIO_ID_SCHEMA_VERSION } from "@/lib/portfolio-id-migration";
@@ -249,7 +250,11 @@ export const usePortfolioStore = create<State>()(
       updateHolding: (originalHolding, holding) =>
         set((state) => {
           const target = state.activePortfolioId === "all" ? "robinhood" : state.activePortfolioId;
-          const normalized = { ...holding, assetType: holding.assetType ?? "stock" };
+          const normalized = {
+            ...holding, assetType: holding.assetType ?? "stock",
+            ...(target === "fidelity-roth" && holding.assetType === "option" && originalHolding.remainingOptionFeeCents
+              ? { remainingOptionFeeCents: originalHolding.remainingOptionFeeCents } : {}),
+          };
           const originalKey = holdingKey(originalHolding);
           const newKey = holdingKey(normalized);
           const updated = [
@@ -477,17 +482,25 @@ export const usePortfolioStore = create<State>()(
                 ? (price - (existing?.averageCost ?? holding.averageCost)) * closedQuantity * multiplier * Math.sign(oldQuantityForRealized)
                 : realizedProceeds - realizedCostBasis)
             : undefined;
-          // Fidelity Roth IRA stock-sale realized P/L is net of platform fees.
-          // Keep options and every other portfolio on the existing calculation.
-          const realizedGain = grossRealizedGain === undefined
-            ? undefined
-            : (target === "fidelity-roth" && assetType === "stock" && action === "sell"
-                ? grossRealizedGain - safeFees
-                : grossRealizedGain);
-          const selectedTaxLots = closesStock && fifoSale ? fifoSale.selectedLots.map((lot) => ({
+          // Opening fees have already affected cash. Allocate them to P/L only
+          // as the corresponding Roth shares or contracts are closed.
+          const isRoth = target === "fidelity-roth";
+          const rothSale = isRoth && fifoSale ? rothStockSale(fifoSale.selectedLots, price, safeFees) : null;
+          const optionFeeBalance = isRoth && assetType === "option" ? existing?.remainingOptionFeeCents ?? 0 : 0;
+          const optionTradeFee = isRoth && assetType === "option" ? Math.round(safeFees * 100) : 0;
+          const openingFeeUsed = prorateFeeCents(optionFeeBalance, closedQuantity, Math.abs(oldQuantityForRealized));
+          const closingFeeUsed = prorateFeeCents(optionTradeFee, closedQuantity, Math.abs(signedDelta));
+          const remainingOptionFeeCents = optionFeeBalance - openingFeeUsed + optionTradeFee - closingFeeUsed;
+          let realizedGain = grossRealizedGain;
+          if (isRoth && grossRealizedGain !== undefined) {
+            realizedGain = closesStock
+              ? (rothSale?.realizedGain ?? grossRealizedGain - safeFees)
+              : grossRealizedGain - (openingFeeUsed + closingFeeUsed) / 100;
+          }
+          const selectedTaxLots = rothSale?.lots ?? fifoSale?.selectedLots.map((lot) => ({
             ...lot,
             realizedGain: lot.quantity * price - lot.costBasis,
-          })) : undefined;
+          }));
           const realizedShortTermGain = selectedTaxLots?.filter((lot) => lot.term === "short-term").reduce((sum, lot) => sum + (lot.realizedGain ?? 0), 0);
           const realizedLongTermGain = selectedTaxLots?.filter((lot) => lot.term === "long-term").reduce((sum, lot) => sum + (lot.realizedGain ?? 0), 0);
           let nextHoldings: Holding[];
@@ -505,6 +518,7 @@ export const usePortfolioStore = create<State>()(
                 ...(existing ?? holding),
                 ...holding,
                 shares: nextQuantity,
+                ...(isRoth ? { remainingOptionFeeCents } : {}),
                 averageCost: nextAverage,
                 currentPrice: existing?.currentPrice ?? price,
                 previousClose: existing?.previousClose ?? price,
@@ -579,7 +593,7 @@ export const usePortfolioStore = create<State>()(
           };
         });
         if (assetType === "stock" && action === "buy") {
-          recordStockTrade(target, holding.symbol, action, quantity, price, tradeDate || new Date().toISOString().slice(0, 10));
+          recordStockTrade(target, holding.symbol, action, quantity, price, tradeDate || new Date().toISOString().slice(0, 10), safeFees);
         }
         return { ok: true };
       },
@@ -601,6 +615,8 @@ export const usePortfolioStore = create<State>()(
         state?.setHasHydrated(true);
       },
       merge: (persisted, current) => {
+        // On first load the browser has no cache yet. Let cloud hydration proceed.
+        if (persisted == null) return current;
         const saved = persisted as Partial<State> & {
           holdings?: Holding[];
           transactions?: Transaction[];

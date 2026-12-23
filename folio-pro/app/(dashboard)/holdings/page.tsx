@@ -164,15 +164,15 @@ export default function Page() {
     return candidates.length ? Number(candidates[0][1]) : null;
   }, [activePortfolioId, closeSnapshots]);
 
-  // Fidelity 401(k) uses the same position-level day-return calculation as
-  // the Mutual/Index Funds subtotal, not an account-close snapshot. Keep the
-  // top card account-wide even when the holdings search filters the table.
-  const fundDayReturn = isFidelity401k
-    ? holdingsSubtotal(holdings.filter((holding) => (holding.assetType ?? "stock") === "stock"), dayReturnBasis)
-    : null;
-  const portfolioDayReturn = fundDayReturn?.todayGain ?? (priorCloseValue !== null ? summary.value - priorCloseValue : summary.today);
+  // Use the table's basis across all positions, independent of search and cash.
+  // Only the combined view retains its historical account-close calculation.
+  const positionDayReturn = activePortfolioId === "all" ? null : holdingsSubtotal(
+    isFidelity401k ? holdings.filter((holding) => (holding.assetType ?? "stock") === "stock") : holdings,
+    dayReturnBasis,
+  );
+  const portfolioDayReturn = positionDayReturn?.todayGain ?? (priorCloseValue !== null ? summary.value - priorCloseValue : summary.today);
   const impliedStartOfDayValue = summary.value - portfolioDayReturn;
-  const portfolioDayReturnPct = fundDayReturn?.todayPct ?? (priorCloseValue
+  const portfolioDayReturnPct = positionDayReturn?.todayPct ?? (priorCloseValue
     ? (portfolioDayReturn / priorCloseValue) * 100
     : impliedStartOfDayValue
       ? (portfolioDayReturn / impliedStartOfDayValue) * 100

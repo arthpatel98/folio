@@ -1,6 +1,7 @@
 export type NumericValue = number | "";
 export type DcaLot = {
   id?: string;
+  remainingPurchaseFeeCents?: number;
   amount: number;
   shares: NumericValue;
   price: NumericValue;

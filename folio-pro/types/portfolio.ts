@@ -31,6 +31,7 @@ export type OptionType = "buy-call" | "sell-call" | "buy-put" | "sell-put";
 
 export interface Holding {
   symbol: string;
+  remainingOptionFeeCents?: number;
   company: string;
   shares: number;
   averageCost: number;
@@ -89,6 +90,8 @@ export interface Transaction {
   taxLotMethod?: "fifo" | "lifo" | "highest-cost" | "custom";
   taxLots?: Array<{
     lotId: string;
+    purchaseFeeCents?: number;
+    saleFeeCents?: number;
     positionId?: string;
     date: string;
     quantity: number;
